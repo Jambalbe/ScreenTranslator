@@ -88,9 +88,9 @@ enum TranslationAppearance: String, CaseIterable, Identifiable {
 
     var detail: String {
         switch self {
-        case .natural: "Blends into the original screen"
-        case .readable: "Strong backgrounds for clarity"
-        case .minimal: "Subtle, lightweight overlays"
+        case .natural: "Dark text on warm light labels"
+        case .readable: "White text on dark labels"
+        case .minimal: "Labels match the system appearance"
         }
     }
 }

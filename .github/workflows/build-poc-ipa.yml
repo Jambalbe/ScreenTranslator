@@ -18,13 +18,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check paragraph grouping and protected text
+      - name: Check paragraph grouping, protected text and overlay layout
         shell: bash
         run: |
           xcrun swiftc \
             ScreenTranslate/ParagraphGrouper.swift \
             ScreenTranslate/ParagraphBackground.swift \
             ScreenTranslate/ProtectedTranslationText.swift \
+            ScreenTranslate/OverlayLayout.swift \
             Tests/ParagraphGroupingSmoke.swift \
             -o "$RUNNER_TEMP/paragraph-grouping-check"
           "$RUNNER_TEMP/paragraph-grouping-check"

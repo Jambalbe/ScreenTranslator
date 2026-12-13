@@ -132,9 +132,11 @@ private struct AboutView: View {
                 Text("Translate Screen").font(.title2.bold())
                 Text("See it. Press. Understand.")
                     .foregroundStyle(.secondary)
-                Text("Version 1.0")
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("Version \(version)")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
                 Spacer()
             }
             .padding(.top, 50)

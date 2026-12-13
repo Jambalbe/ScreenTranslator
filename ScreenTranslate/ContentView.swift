@@ -1,6 +1,7 @@
 import PhotosUI
 import SwiftUI
 import Translation
+import UIKit
 
 struct ContentView: View {
     @EnvironmentObject private var appState: AppState
@@ -331,7 +332,7 @@ struct TranslationResultView: View {
         }
         .sheet(item: $selectedBlock) { block in
             TextDetailSheet(block: block, isRTL: settings.target.isRightToLeft)
-                .presentationDetents([.medium])
+                .presentationDetents([.large])
         }
         .sheet(isPresented: $showsAllText) {
             if let document = appState.document {
@@ -343,25 +344,9 @@ struct TranslationResultView: View {
     private func screenshot(_ document: TranslationDocument) -> some View {
         GeometryReader { proxy in
             let size = fittedSize(for: document.image.size, in: proxy.size)
+            let layout = showsOriginal ? [] : overlayPlacements(for: document, canvas: size)
             ZoomableScreenshot(canvasSize: size) {
-                ZStack(alignment: .topLeading) {
-                    Image(uiImage: document.image)
-                        .resizable()
-                        .frame(width: size.width, height: size.height)
-
-                    if !showsOriginal {
-                        ForEach(document.blocks.filter(\.hasTranslation)) { block in
-                            OverlayTextView(
-                                block: block,
-                                canvasSize: size,
-                                appearance: settings.appearance,
-                                isRTL: settings.target.isRightToLeft,
-                                onTap: { selectedBlock = block }
-                            )
-                        }
-                    }
-                }
-                .frame(width: size.width, height: size.height)
+                screenshotCanvas(document, size: size, layout: layout)
             }
             .id(document.id)
         }
@@ -388,6 +373,58 @@ struct TranslationResultView: View {
             .padding(.vertical, 10)
             .background(.bar)
         }
+    }
+
+    private func screenshotCanvas(
+        _ document: TranslationDocument,
+        size: CGSize,
+        layout: [OverlayLayout.Placement]
+    ) -> some View {
+        ZStack(alignment: .topLeading) {
+            Image(uiImage: document.image)
+                .resizable()
+                .frame(width: size.width, height: size.height)
+            ForEach(layout, id: \.sourceIndex) { placement in
+                let block = document.blocks[placement.sourceIndex]
+                OverlayTextView(
+                    block: block,
+                    placement: placement,
+                    appearance: settings.appearance,
+                    isRTL: document.target.isRightToLeft,
+                    onTap: { selectedBlock = block }
+                )
+            }
+        }
+        .frame(width: size.width, height: size.height)
+    }
+
+    private func overlayPlacements(for document: TranslationDocument, canvas: CGSize) -> [OverlayLayout.Placement] {
+        let anchors = document.blocks.map { block in
+            CGRect(
+                x: block.boundingBox.minX * canvas.width,
+                y: (1 - block.boundingBox.maxY) * canvas.height,
+                width: block.boundingBox.width * canvas.width,
+                height: block.boundingBox.height * canvas.height
+            )
+        }
+        let items = document.blocks.indices.compactMap { index -> OverlayLayout.Item? in
+            let block = document.blocks[index]
+            guard block.hasTranslation else { return nil }
+            return OverlayLayout.Item(sourceIndex: index, lineCount: block.lineCount)
+        }
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineBreakMode = .byWordWrapping
+        let layout = OverlayLayout.place(items: items, anchors: anchors, canvas: canvas) { index, fontSize, width in
+            let block = document.blocks[index]
+            let bounds = (block.translation as NSString).boundingRect(
+                with: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: UIFont.systemFont(ofSize: fontSize, weight: .semibold), .paragraphStyle: paragraphStyle],
+                context: nil
+            )
+            return ceil(bounds.height) + 2
+        }
+        return layout
     }
 
     private func failureView(_ message: String) -> some View {
@@ -423,54 +460,66 @@ struct TranslationResultView: View {
 
 private struct OverlayTextView: View {
     let block: RecognizedBlock
-    let canvasSize: CGSize
+    let placement: OverlayLayout.Placement
     let appearance: TranslationAppearance
     let isRTL: Bool
     let onTap: () -> Void
     @State private var revealsOriginal = false
 
     var body: some View {
-        let rect = CGRect(
-            x: block.boundingBox.minX * canvasSize.width,
-            y: (1 - block.boundingBox.maxY) * canvasSize.height,
-            width: max(block.boundingBox.width * canvasSize.width, 24),
-            height: max(block.boundingBox.height * canvasSize.height, 14)
-        )
-        let text = revealsOriginal ? block.original : block.translation
-        let lineHeight = rect.height / CGFloat(block.lineCount)
-        let fontSize = max(8, min(lineHeight * 0.72, 32))
+        let rect = placement.rect
 
-        Text(text)
-            .font(.system(size: fontSize, weight: .semibold))
-            .lineLimit(block.lineCount)
-            .minimumScaleFactor(0.42)
-            .multilineTextAlignment(isRTL ? .trailing : .leading)
-            .frame(width: rect.width, height: rect.height, alignment: isRTL ? .trailing : .leading)
-            .foregroundStyle(foreground)
-            .padding(.horizontal, appearance == .minimal ? 1 : 3)
-            .background(background)
-            .clipShape(RoundedRectangle(cornerRadius: min(5, rect.height * 0.18)))
-            .position(x: rect.midX, y: rect.midY)
-            .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
-            .onTapGesture(perform: onTap)
-            .onLongPressGesture(minimumDuration: 0.12, pressing: { pressing in
-                revealsOriginal = pressing
-            }, perform: {})
-            .accessibilityLabel("\(block.original), \(block.translation)")
+        Group {
+            switch placement.style {
+            case .caption(let fontSize):
+                Text(revealsOriginal ? block.original : block.translation)
+                    .font(.system(size: fontSize, weight: .semibold))
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(width: rect.width - 2 * OverlayLayout.padding, alignment: .leading)
+                    .frame(width: rect.width, height: rect.height)
+                    .foregroundStyle(foreground)
+                    .background(background, in: RoundedRectangle(cornerRadius: 4))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
+                    .onTapGesture(perform: onTap)
+                    .onLongPressGesture(minimumDuration: 0.12, pressing: { pressing in
+                        revealsOriginal = pressing
+                    }, perform: {})
+                    .accessibilityLabel(block.translation)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { onTap() }
+            case .marker(let number):
+                Button(action: onTap) {
+                    Text("\(number)")
+                        .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .frame(width: rect.width, height: rect.height)
+                        .background(Color(red: 0.07, green: 0.27, blue: 0.65), in: Circle())
+                        .overlay { Circle().strokeBorder(.white, lineWidth: 1) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(block.translation)
+                .accessibilityHint("Opens the full translation")
+            }
+        }
+        .position(x: rect.midX, y: rect.midY)
     }
 
     private var foreground: Color {
-        appearance == .readable ? .white : .primary
+        switch appearance {
+        case .natural: .black
+        case .readable: .white
+        case .minimal: .primary
+        }
     }
 
-    @ViewBuilder private var background: some View {
+    private var background: Color {
         switch appearance {
-        case .natural:
-            Rectangle().fill(.ultraThinMaterial)
-        case .readable:
-            Color.black.opacity(0.82)
-        case .minimal:
-            Color(uiColor: .systemBackground).opacity(0.72)
+        case .natural: Color(red: 0.99, green: 0.98, blue: 0.95)
+        case .readable: Color(red: 0.10, green: 0.14, blue: 0.20)
+        case .minimal: Color(uiColor: .systemBackground)
         }
     }
 }
@@ -483,10 +532,6 @@ private struct TextDetailSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Original") {
-                    Text(block.original).textSelection(.enabled)
-                    Button("Copy Original") { UIPasteboard.general.string = block.original }
-                }
                 Section("Translation") {
                     Text(block.translation)
                         .font(.title3)
@@ -494,6 +539,10 @@ private struct TextDetailSheet: View {
                         .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
                         .textSelection(.enabled)
                     Button("Copy Translation") { UIPasteboard.general.string = block.translation }
+                }
+                Section("Original") {
+                    Text(block.original).textSelection(.enabled)
+                    Button("Copy Original") { UIPasteboard.general.string = block.original }
                 }
             }
             .navigationTitle("Text")

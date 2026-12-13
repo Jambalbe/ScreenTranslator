@@ -39,5 +39,36 @@ struct ParagraphGroupingSmoke {
         let protected = ProtectedTranslationText.ranges(in: text).map { String(text[$0]) }
         precondition(protected == ["￥1299.50", "货号：AB-482", "USD 1,299.50", "1 299,50 ₽", "SKU: RX-Q", "128.00"])
         print("Paragraph grouping and protected prices and SKUs passed.")
+
+        let anchors = [
+            CGRect(x: 25, y: 30, width: 58, height: 18),
+            CGRect(x: 190, y: 42, width: 15, height: 208),
+            CGRect(x: 214, y: 44, width: 16, height: 196),
+            CGRect(x: 28, y: 205, width: 100, height: 18)
+        ]
+        let canvas = CGSize(width: 260, height: 350)
+        let layout = OverlayLayout.place(
+            items: anchors.indices.map { OverlayLayout.Item(sourceIndex: $0, lineCount: 1) },
+            anchors: anchors,
+            canvas: canvas
+        ) { index, _, width in
+            if index == 1 || index == 2 { return 240 }
+            return index == 0 && width < 100 ? 110 : 32
+        }
+        precondition(layout.count == 4)
+        precondition(layout.allSatisfy { CGRect(origin: .zero, size: canvas).contains($0.rect) })
+        for index in layout.indices {
+            precondition(!layout.dropFirst(index + 1).contains { $0.rect.intersects(layout[index].rect) })
+        }
+        if case .caption(let fontSize) = layout[0].style {
+            precondition(fontSize >= 12 && layout[0].rect.width > anchors[0].width)
+        } else {
+            preconditionFailure("An expandable caption should remain visible at a readable size.")
+        }
+        precondition(layout.filter {
+            if case .marker = $0.style { return true }
+            return false
+        }.count == 2, "Sideways blocks that cannot fit should use markers.")
+        print("Readable layout, marker fallback and collision checks passed.")
     }
 }
