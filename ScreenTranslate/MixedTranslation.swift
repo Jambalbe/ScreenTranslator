@@ -91,17 +91,11 @@ struct MixedTranslationPlan {
     }
 
     private static let latinLanguages: [AppLanguage] = [.english, .spanish, .french, .german, .italian, .portuguese]
-    // Keep links, email addresses and mixed letter/number identifiers outside the translator.
-    private static let protectedExpression = try! NSRegularExpression(
-        pattern: #"https?://[^\s]+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?<![A-Za-z0-9])(?=[A-Za-z0-9._/\-]*[0-9])(?=[A-Za-z0-9._/\-]*[A-Za-z])[A-Za-z0-9]+(?:[._/\-][A-Za-z0-9]+)*(?![A-Za-z0-9])"#
-    )
-
     private static func segments(in text: String) -> [Segment] {
         var result: [Segment] = []
         var start = text.startIndex
 
-        for match in protectedExpression.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
-            guard let range = Range(match.range, in: text) else { continue }
+        for range in ProtectedTranslationText.ranges(in: text) {
             result += scriptRuns(in: text[start..<range.lowerBound])
             result.append(Segment(text: String(text[range]), script: nil))
             start = range.upperBound

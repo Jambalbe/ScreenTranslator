@@ -46,7 +46,28 @@ enum ScreenReader {
                     continuation.resume(throwing: ScreenReadingError.noText)
                     return
                 }
-                continuation.resume(returning: blocks)
+                let background = orientation == .up ? ParagraphBackground(image: cgImage) : nil
+                let lines = blocks.map { ParagraphGrouper.Line(text: $0.original, bounds: $0.boundingBox) }
+                let groups = ParagraphGrouper.group(lines, imageAspectRatio: image.size.width / image.size.height) {
+                    upper, lower, trailing in
+                    background?.separates(upper, lower, trailing: trailing) ?? false
+                }
+                let paragraphs = groups.map { indices -> RecognizedBlock in
+                    let first = blocks[indices[0]]
+                    guard indices.count > 1 else { return first }
+                    let lines = indices.map { blocks[$0] }
+                    let text = lines.map(\.original).joined(separator: "\n")
+                    let bounds = lines.reduce(CGRect.null) { $0.union($1.boundingBox) }
+                    return RecognizedBlock(
+                        id: first.id,
+                        original: text,
+                        translation: text,
+                        boundingBox: bounds,
+                        confidence: lines.map(\.confidence).min() ?? first.confidence,
+                        lineCount: lines.count
+                    )
+                }
+                continuation.resume(returning: paragraphs)
             }
 
             request.recognitionLevel = .accurate

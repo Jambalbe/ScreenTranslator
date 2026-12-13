@@ -101,6 +101,7 @@ struct RecognizedBlock: Identifiable, Hashable {
     var translation: String
     let boundingBox: CGRect
     let confidence: Float
+    var lineCount = 1
     var hasTranslation = false
 }
 

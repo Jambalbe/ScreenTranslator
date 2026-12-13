@@ -437,10 +437,12 @@ private struct OverlayTextView: View {
             height: max(block.boundingBox.height * canvasSize.height, 14)
         )
         let text = revealsOriginal ? block.original : block.translation
+        let lineHeight = rect.height / CGFloat(block.lineCount)
+        let fontSize = max(8, min(lineHeight * 0.72, 32))
 
         Text(text)
-            .font(.system(size: max(8, min(rect.height * 0.68, 32)), weight: .semibold))
-            .lineLimit(max(1, Int(rect.height / max(rect.height * 0.62, 9))))
+            .font(.system(size: fontSize, weight: .semibold))
+            .lineLimit(block.lineCount)
             .minimumScaleFactor(0.42)
             .multilineTextAlignment(isRTL ? .trailing : .leading)
             .frame(width: rect.width, height: rect.height, alignment: isRTL ? .trailing : .leading)
