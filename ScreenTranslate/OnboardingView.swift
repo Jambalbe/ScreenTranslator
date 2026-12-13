@@ -118,18 +118,27 @@ struct ShortcutSetupView: View {
                     VStack(spacing: 8) {
                         Text("Screenshot, then translate")
                             .font(.title2.bold())
-                        Text("Create this two-action shortcut once. After that, the Action Button captures and translates the current screen automatically.")
+                        Text("Add the shortcut once, then choose it for your Action Button.")
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                     }
 
-                    ShortcutRecipeView()
+                    if let shortcutURL = URL(string: "https://www.icloud.com/shortcuts/fb0ea8fb53a04f459dc7c3ad05db9e1a") {
+                        Link(destination: shortcutURL) {
+                            Label("Add Translate Screen Shortcut", systemImage: "plus")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 14)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.roundedRectangle(radius: 14))
+                    }
 
                     VStack(spacing: 0) {
                         SetupStep(
                             number: 1,
-                            title: "Create “Translate Screen”",
-                            detail: "In Shortcuts, add the two actions shown above in that order."
+                            title: "Confirm the shortcut",
+                            detail: "Tap Add Shortcut when Shortcuts opens."
                         )
                         Divider().padding(.leading, 58)
                         SetupStep(
@@ -140,21 +149,15 @@ struct ShortcutSetupView: View {
                     }
                     .background(.background, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
 
-                    Button {
-                        if let url = URL(string: "shortcuts://create-shortcut") { openURL(url) }
-                    } label: {
-                        Label("Create Screenshot Shortcut", systemImage: "plus")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
+                    DisclosureGroup("Set Up Manually") {
+                        VStack(spacing: 12) {
+                            ShortcutRecipeView()
+                            Button("Create Shortcut in Shortcuts") {
+                                if let url = URL(string: "shortcuts://create-shortcut") { openURL(url) }
+                            }
+                        }
+                        .padding(.top, 8)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.roundedRectangle(radius: 14))
-
-                    Label("No photo picker, If action, or separate Open action is needed.", systemImage: "checkmark.circle.fill")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
                 }
                 .padding(20)
             }

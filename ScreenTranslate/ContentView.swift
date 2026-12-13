@@ -288,7 +288,7 @@ struct TranslationResultView: View {
                     )
                 case .failed(let message):
                     failureView(message)
-                case .ready:
+                case .ready, .partial:
                     if let document = appState.document {
                         screenshot(document)
                     }
@@ -298,13 +298,13 @@ struct TranslationResultView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(uiColor: .secondarySystemBackground))
-            .navigationTitle(appState.phase == .ready ? settings.target.name : "")
+            .navigationTitle(appState.phase.showsResult ? settings.target.name : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close") { appState.closeResult() }
                 }
-                if appState.phase == .ready {
+                if appState.phase.showsResult {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) { showsOriginal.toggle() }
@@ -345,7 +345,7 @@ struct TranslationResultView: View {
                         .frame(width: fitted.width, height: fitted.height)
 
                     if !showsOriginal {
-                        ForEach(document.blocks) { block in
+                        ForEach(document.blocks.filter(\.hasTranslation)) { block in
                             OverlayTextView(
                                 block: block,
                                 canvasSize: fitted.size,
@@ -370,12 +370,25 @@ struct TranslationResultView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            Picker("View", selection: $showsOriginal) {
-                Text("Translated").tag(false)
-                Text("Original").tag(true)
+            VStack(spacing: 8) {
+                if appState.phase == .partial {
+                    HStack {
+                        Text("Translated \(appState.translatedBlockCount) of \(appState.totalBlockCount) text regions")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Try Again") { appState.retry() }
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .padding(.horizontal)
+                }
+                Picker("View", selection: $showsOriginal) {
+                    Text("Translated").tag(false)
+                    Text("Original").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 42)
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 42)
             .padding(.vertical, 10)
             .background(.bar)
         }

@@ -13,7 +13,12 @@ final class AppState: ObservableObject {
         case translating
         case preparing
         case ready
+        case partial
         case failed(String)
+
+        var showsResult: Bool {
+            self == .ready || self == .partial
+        }
     }
 
     @Published var phase: Phase = .idle
@@ -146,26 +151,36 @@ final class AppState: ObservableObject {
                     return
                 }
                 guard let key = response.clientIdentifier,
-                      let index = blockIndices[key] else { continue }
+                      let index = blockIndices[key],
+                      !response.targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { continue }
 
+                if !current.blocks[index].hasTranslation {
+                    current.blocks[index].hasTranslation = true
+                    translatedBlockCount += 1
+                }
                 current.blocks[index].translation = response.targetText
-                translatedBlockCount += 1
                 document = current
             }
 
             guard !Task.isCancelled, activeProcessID == processID else { return }
             document = current
-            phase = .ready
+            if translatedBlockCount == current.blocks.count {
+                phase = .ready
+                if settings.savesHistory {
+                    history.add(current)
+                }
+            } else if translatedBlockCount > 0 {
+                phase = .partial
+            } else {
+                phase = .failed("No text could be translated.")
+            }
             let translationMilliseconds = Self.milliseconds(
                 from: startedAt.duration(to: .now)
             )
             logger.info(
                 "Translation finished in \(translationMilliseconds) ms; translated blocks: \(self.translatedBlockCount)"
             )
-
-            if settings.savesHistory {
-                history.add(current)
-            }
         } catch {
             guard !Task.isCancelled, activeProcessID == processID else {
                 logger.info("Translation cancelled")
@@ -177,11 +192,14 @@ final class AppState: ObservableObject {
             logger.error(
                 "Translation failed after \(translationMilliseconds) ms: \(error.localizedDescription)"
             )
-            // OCR remains useful even if individual language packs are unavailable.
             document = current
-            phase = .failed(
-                "Translation couldn’t be completed: \(error.localizedDescription)"
-            )
+            if translatedBlockCount > 0 {
+                phase = .partial
+            } else {
+                phase = .failed(
+                    "Translation couldn’t be completed: \(error.localizedDescription)"
+                )
+            }
         }
     }
 
