@@ -9,7 +9,7 @@ enum OverlayLayout {
     struct Placement {
         enum Style {
             case caption(fontSize: CGFloat)
-            case marker(number: Int)
+            case marker(number: Int, members: [Int])
         }
 
         let sourceIndex: Int
@@ -23,24 +23,28 @@ enum OverlayLayout {
         items: [Item],
         anchors: [CGRect],
         canvas: CGSize,
-        measure: (Int, CGFloat, CGFloat) -> CGFloat
+        measure: (Int, CGFloat, CGFloat) -> CGFloat?
     ) -> [Placement] {
         guard canvas.width >= 24, canvas.height >= 24 else { return [] }
         var placements: [Placement] = []
-        var unplaced: [(Item, Int)] = []
-        for (index, item) in items.enumerated() {
+        var unplaced: [Item] = []
+        for item in items {
             if let caption = caption(for: item, anchors: anchors, canvas: canvas, placed: placements, measure: measure) {
                 placements.append(caption)
             } else {
-                unplaced.append((item, index + 1))
+                unplaced.append(item)
             }
         }
 
-        // Reserve readable captions first. Put compact markers beside remaining source regions.
-        for (item, number) in unplaced {
-            let anchor = anchors[item.sourceIndex]
+        // Reserve readable captions first. Use one marker for each nearby section.
+        for (number, members) in sections(for: unplaced, anchors: anchors).enumerated() {
+            let anchor = members.reduce(CGRect.null) { $0.union(anchors[$1]) }
             if let rect = marker(near: anchor, canvas: canvas, placed: placements) {
-                placements.append(Placement(sourceIndex: item.sourceIndex, rect: rect, style: .marker(number: number)))
+                placements.append(Placement(
+                    sourceIndex: members[0],
+                    rect: rect,
+                    style: .marker(number: number + 1, members: members)
+                ))
             }
         }
         return placements
@@ -51,7 +55,7 @@ enum OverlayLayout {
         anchors: [CGRect],
         canvas: CGSize,
         placed: [Placement],
-        measure: (Int, CGFloat, CGFloat) -> CGFloat
+        measure: (Int, CGFloat, CGFloat) -> CGFloat?
     ) -> Placement? {
         let anchor = anchors[item.sourceIndex]
         // A sideways OCR line can have a very tall, narrow box. Use a horizontal callout or a marker.
@@ -66,7 +70,7 @@ enum OverlayLayout {
 
         for (index, width) in widths.enumerated() {
             if index > 0, width == widths[index - 1] { continue }
-            let textHeight = measure(item.sourceIndex, fontSize, max(1, width - 2 * padding))
+            guard let textHeight = measure(item.sourceIndex, fontSize, max(1, width - 2 * padding)) else { continue }
             let height = max(ceil(textHeight) + 2 * padding, sideways ? 0 : min(anchor.height, maxHeight))
             guard height <= maxHeight else { continue }
             let size = CGSize(width: width, height: height)
@@ -87,6 +91,31 @@ enum OverlayLayout {
             }
         }
         return nil
+    }
+
+    private static func sections(for items: [Item], anchors: [CGRect]) -> [[Int]] {
+        var groups: [[Int]] = []
+        for item in items {
+            let index = item.sourceIndex
+            let candidates = groups.indices.filter { group in
+                groups[group].contains { neighborsInSection(anchors[$0], anchors[index]) }
+            }
+            if candidates.count == 1, let group = candidates.first {
+                groups[group].append(index)
+            } else {
+                groups.append([index])
+            }
+        }
+        return groups
+    }
+
+    private static func neighborsInSection(_ lhs: CGRect, _ rhs: CGRect) -> Bool {
+        // Upright paragraphs already have section boundaries from OCR. Only merge dense sideways lines here.
+        guard lhs.height > lhs.width * 2.5, rhs.height > rhs.width * 2.5 else { return false }
+        let overlap = min(lhs.maxY, rhs.maxY) - max(lhs.minY, rhs.minY)
+        let gap = max(lhs.minX, rhs.minX) - min(lhs.maxX, rhs.maxX)
+        return overlap >= min(lhs.height, rhs.height) * 0.65
+            && gap <= min(lhs.width, rhs.width) * 0.8
     }
 
     private static func marker(near anchor: CGRect, canvas: CGSize, placed: [Placement]) -> CGRect? {

@@ -55,7 +55,7 @@ struct ParagraphGroupingSmoke {
             if index == 1 || index == 2 { return 240 }
             return index == 0 && width < 100 ? 110 : 32
         }
-        precondition(layout.count == 4)
+        precondition(layout.count == 3)
         precondition(layout.allSatisfy { CGRect(origin: .zero, size: canvas).contains($0.rect) })
         for index in layout.indices {
             precondition(!layout.dropFirst(index + 1).contains { $0.rect.intersects(layout[index].rect) })
@@ -65,10 +65,53 @@ struct ParagraphGroupingSmoke {
         } else {
             preconditionFailure("An expandable caption should remain visible at a readable size.")
         }
-        precondition(layout.filter {
-            if case .marker = $0.style { return true }
-            return false
-        }.count == 2, "Sideways blocks that cannot fit should use markers.")
+        let sections = layout.compactMap { placement -> [Int]? in
+            if case .marker(let number, let members) = placement.style {
+                precondition(number == 1)
+                return members
+            }
+            return nil
+        }
+        precondition(sections == [[1, 2]], "Related sideways lines should share a single marker.")
+
+        let labels = OverlayLayout.place(
+            items: [OverlayLayout.Item(sourceIndex: 0, lineCount: 1)],
+            anchors: [CGRect(x: 12, y: 30, width: 44, height: 15)],
+            canvas: CGSize(width: 140, height: 180)
+        ) { _, _, width in
+            width >= 80 ? 15 : nil
+        }
+        if let label = labels.first, case .caption = label.style {
+            precondition(label.rect.width >= 90, "The caption must fit the whole word including padding.")
+        } else {
+            preconditionFailure("An intact word should expand into available space.")
+        }
+
+        let adjacent = OverlayLayout.place(
+            items: [OverlayLayout.Item(sourceIndex: 0, lineCount: 1), OverlayLayout.Item(sourceIndex: 1, lineCount: 1)],
+            anchors: [
+                CGRect(x: 40, y: 45, width: 90, height: 14),
+                CGRect(x: 40, y: 63, width: 95, height: 14)
+            ],
+            canvas: canvas
+        ) { _, _, _ in nil }
+        precondition(adjacent.compactMap { placement -> [Int]? in
+            if case .marker(_, let members) = placement.style { return members }
+            return nil
+        } == [[0], [1]], "Separate upright messages must keep separate reading cards.")
         print("Readable layout, marker fallback and collision checks passed.")
+
+        var selection = PhotoSelection()
+        selection.moveCorner(to: CGPoint(x: 0.125, y: 0.25), leading: true)
+        selection.moveCorner(to: CGPoint(x: 0.75, y: 0.875), leading: false)
+        let sourceSize = CGSize(width: 400, height: 800)
+        let before = selection.cropRect(in: sourceSize)
+        precondition(before == CGRect(x: 50, y: 200, width: 250, height: 500))
+        selection.rotateClockwise()
+        precondition(selection.orientedSize(sourceSize) == CGSize(width: 800, height: 400))
+        precondition(selection.cropRect(in: selection.orientedSize(sourceSize)) == CGRect(x: 100, y: 50, width: 500, height: 250))
+        for _ in 0..<3 { selection.rotateClockwise() }
+        precondition(selection.quarterTurns == 0 && selection.cropRect(in: sourceSize) == before)
+        print("Crop bounds and quarter-turn checks passed.")
     }
 }

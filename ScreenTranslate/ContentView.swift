@@ -273,8 +273,9 @@ struct TranslationResultView: View {
     @EnvironmentObject private var appState: AppState
     @EnvironmentObject private var settings: AppSettings
     @State private var showsOriginal = false
-    @State private var selectedBlock: RecognizedBlock?
+    @State private var selectedSection: ReadingSection?
     @State private var showsAllText = false
+    @State private var showsPhotoEditor = false
 
     var body: some View {
         NavigationStack {
@@ -304,6 +305,12 @@ struct TranslationResultView: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close") { appState.closeResult() }
                 }
+                if appState.editableImage != nil, appState.translationBatch == nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Translation Area", systemImage: "crop") { showsPhotoEditor = true }
+                            .labelStyle(.iconOnly)
+                    }
+                }
                 if appState.phase.showsResult {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         Button {
@@ -330,9 +337,16 @@ struct TranslationResultView: View {
                     .id(batch.id)
             }
         }
-        .sheet(item: $selectedBlock) { block in
-            TextDetailSheet(block: block, isRTL: settings.target.isRightToLeft)
+        .sheet(item: $selectedSection) { section in
+            TextDetailSheet(section: section, isRTL: settings.target.isRightToLeft)
                 .presentationDetents([.large])
+        }
+        .sheet(isPresented: $showsPhotoEditor) {
+            if let image = appState.editableImage {
+                PhotoAreaEditor(image: image, selection: appState.photoSelection) { selection in
+                    appState.applySelection(selection)
+                }
+            }
         }
         .sheet(isPresented: $showsAllText) {
             if let document = appState.document {
@@ -391,7 +405,13 @@ struct TranslationResultView: View {
                     placement: placement,
                     appearance: settings.appearance,
                     isRTL: document.target.isRightToLeft,
-                    onTap: { selectedBlock = block }
+                    onTap: {
+                        if case .marker(_, let members) = placement.style {
+                            selectedSection = ReadingSection(blocks: members.map { document.blocks[$0] })
+                        } else {
+                            selectedSection = ReadingSection(blocks: [block])
+                        }
+                    }
                 )
             }
         }
@@ -416,15 +436,35 @@ struct TranslationResultView: View {
         paragraphStyle.lineBreakMode = .byWordWrapping
         let layout = OverlayLayout.place(items: items, anchors: anchors, canvas: canvas) { index, fontSize, width in
             let block = document.blocks[index]
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
+                .paragraphStyle: paragraphStyle
+            ]
+            let words = block.translation.split(whereSeparator: \.isWhitespace)
+            let needsMoreWidth = words.contains { word in
+                requiresWholeWord(word) && (String(word) as NSString).size(withAttributes: attributes).width > width
+            }
+            guard !needsMoreWidth else { return nil }
             let bounds = (block.translation as NSString).boundingRect(
                 with: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude),
                 options: [.usesLineFragmentOrigin, .usesFontLeading],
-                attributes: [.font: UIFont.systemFont(ofSize: fontSize, weight: .semibold), .paragraphStyle: paragraphStyle],
+                attributes: attributes,
                 context: nil
             )
             return ceil(bounds.height) + 2
         }
         return layout
+    }
+
+    private func requiresWholeWord(_ word: Substring) -> Bool {
+        word.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x3000...0x30FF, 0x3400...0x9FFF, 0xAC00...0xD7FF, 0xF900...0xFAFF, 0x20000...0x323AF:
+                return false
+            default:
+                return scalar.properties.isAlphabetic || scalar.properties.numericType != nil
+            }
+        }
     }
 
     private func failureView(_ message: String) -> some View {
@@ -490,7 +530,7 @@ private struct OverlayTextView: View {
                     .accessibilityLabel(block.translation)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAction { onTap() }
-            case .marker(let number):
+            case .marker(let number, let members):
                 Button(action: onTap) {
                     Text("\(number)")
                         .font(.system(size: 12, weight: .bold, design: .monospaced))
@@ -500,8 +540,8 @@ private struct OverlayTextView: View {
                         .overlay { Circle().strokeBorder(.white, lineWidth: 1) }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(block.translation)
-                .accessibilityHint("Opens the full translation")
+                .accessibilityLabel("Translation section \(number)")
+                .accessibilityHint("Opens the full translation of \(members.count) text regions")
             }
         }
         .position(x: rect.midX, y: rect.midY)
@@ -524,28 +564,35 @@ private struct OverlayTextView: View {
     }
 }
 
+private struct ReadingSection: Identifiable {
+    let blocks: [RecognizedBlock]
+    var id: UUID { blocks[0].id }
+    var translation: String { blocks.map(\.translation).joined(separator: "\n\n") }
+    var original: String { blocks.map(\.original).joined(separator: "\n\n") }
+}
+
 private struct TextDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let block: RecognizedBlock
+    let section: ReadingSection
     let isRTL: Bool
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Translation") {
-                    Text(block.translation)
+                    Text(section.translation)
                         .font(.title3)
                         .frame(maxWidth: .infinity, alignment: isRTL ? .trailing : .leading)
                         .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
                         .textSelection(.enabled)
-                    Button("Copy Translation") { UIPasteboard.general.string = block.translation }
+                    Button("Copy Translation") { UIPasteboard.general.string = section.translation }
                 }
                 Section("Original") {
-                    Text(block.original).textSelection(.enabled)
-                    Button("Copy Original") { UIPasteboard.general.string = block.original }
+                    Text(section.original).textSelection(.enabled)
+                    Button("Copy Original") { UIPasteboard.general.string = section.original }
                 }
             }
-            .navigationTitle("Text")
+            .navigationTitle(section.blocks.count > 1 ? "Section Translation" : "Text")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

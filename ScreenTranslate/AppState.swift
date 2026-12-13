@@ -27,6 +27,8 @@ final class AppState: ObservableObject {
     @Published var presentsResult = false
     @Published private(set) var translatedBlockCount = 0
     @Published private(set) var totalBlockCount = 0
+    @Published private(set) var editableImage: UIImage?
+    private(set) var photoSelection = PhotoSelection()
 
     let settings: AppSettings
     let history: HistoryStore
@@ -48,12 +50,25 @@ final class AppState: ObservableObject {
     }
 
     func process(_ image: UIImage) {
+        editableImage = image
+        photoSelection = PhotoSelection()
+        translateImage(image)
+    }
+
+    func applySelection(_ selection: PhotoSelection) {
+        guard let editableImage else { return }
+        photoSelection = selection
+        translateImage(editableImage)
+    }
+
+    private func translateImage(_ sourceImage: UIImage) {
         cancelCurrentWork()
 
         let processID = UUID()
         let source = settings.source
         let target = settings.target
         let startedAt = ContinuousClock.now
+        let selection = photoSelection
 
         activeProcessID = processID
         phase = .reading
@@ -75,6 +90,7 @@ final class AppState: ObservableObject {
             }
 
             do {
+                let image = selection.render(sourceImage)
                 let ocrStartedAt = ContinuousClock.now
                 let blocks = try await ScreenReader.recognize(in: image, source: source)
                 guard !Task.isCancelled, activeProcessID == processID else {
@@ -203,8 +219,8 @@ final class AppState: ObservableObject {
     }
 
     func retry() {
-        guard let image = document?.image else { return }
-        process(image)
+        guard let editableImage else { return }
+        translateImage(editableImage)
     }
 
     func closeResult() {
@@ -213,6 +229,7 @@ final class AppState: ObservableObject {
         presentsResult = false
         phase = .idle
         document = nil
+        editableImage = nil
         translatedBlockCount = 0
         totalBlockCount = 0
     }
