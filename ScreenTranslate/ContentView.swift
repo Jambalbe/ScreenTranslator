@@ -274,7 +274,6 @@ struct TranslationResultView: View {
     @State private var showsOriginal = false
     @State private var selectedBlock: RecognizedBlock?
     @State private var showsAllText = false
-    @State private var zoomScale: CGFloat = 1
 
     var body: some View {
         NavigationStack {
@@ -320,8 +319,15 @@ struct TranslationResultView: View {
                 }
             }
         }
-        .translationTask(appState.translationConfiguration) { session in
-            await appState.translate(using: session)
+        .background {
+            if let batch = appState.translationBatch {
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .translationTask(batch.configuration) { session in
+                        await appState.translate(using: session, batch: batch)
+                    }
+                    .id(batch.id)
+            }
         }
         .sheet(item: $selectedBlock) { block in
             TextDetailSheet(block: block, isRTL: settings.target.isRightToLeft)
@@ -336,19 +342,18 @@ struct TranslationResultView: View {
 
     private func screenshot(_ document: TranslationDocument) -> some View {
         GeometryReader { proxy in
-            let fitted = fittedRect(for: document.image.size, in: proxy.size)
-            ZStack {
-                Color.black.opacity(0.94)
+            let size = fittedSize(for: document.image.size, in: proxy.size)
+            ZoomableScreenshot(canvasSize: size) {
                 ZStack(alignment: .topLeading) {
                     Image(uiImage: document.image)
                         .resizable()
-                        .frame(width: fitted.width, height: fitted.height)
+                        .frame(width: size.width, height: size.height)
 
                     if !showsOriginal {
                         ForEach(document.blocks.filter(\.hasTranslation)) { block in
                             OverlayTextView(
                                 block: block,
-                                canvasSize: fitted.size,
+                                canvasSize: size,
                                 appearance: settings.appearance,
                                 isRTL: settings.target.isRightToLeft,
                                 onTap: { selectedBlock = block }
@@ -356,18 +361,9 @@ struct TranslationResultView: View {
                         }
                     }
                 }
-                .frame(width: fitted.width, height: fitted.height)
-                .scaleEffect(zoomScale)
-                .gesture(
-                    MagnifyGesture()
-                        .onChanged { value in zoomScale = min(max(value.magnification, 1), 4) }
-                        .onEnded { value in
-                            withAnimation(.snappy) {
-                                zoomScale = min(max(value.magnification, 1), 4)
-                            }
-                        }
-                )
+                .frame(width: size.width, height: size.height)
             }
+            .id(document.id)
         }
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 8) {
@@ -418,16 +414,10 @@ struct TranslationResultView: View {
         .padding(32)
     }
 
-    private func fittedRect(for image: CGSize, in container: CGSize) -> CGRect {
+    private func fittedSize(for image: CGSize, in container: CGSize) -> CGSize {
         guard image.width > 0, image.height > 0 else { return .zero }
         let scale = min(container.width / image.width, container.height / image.height)
-        let size = CGSize(width: image.width * scale, height: image.height * scale)
-        return CGRect(
-            x: (container.width - size.width) / 2,
-            y: (container.height - size.height) / 2,
-            width: size.width,
-            height: size.height
-        )
+        return CGSize(width: image.width * scale, height: image.height * scale)
     }
 }
 
@@ -497,6 +487,7 @@ private struct TextDetailSheet: View {
                 }
                 Section("Translation") {
                     Text(block.translation)
+                        .font(.title3)
                         .frame(maxWidth: .infinity, alignment: isRTL ? .trailing : .leading)
                         .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
                         .textSelection(.enabled)

@@ -23,7 +23,7 @@ final class AppState: ObservableObject {
 
     @Published var phase: Phase = .idle
     @Published var document: TranslationDocument?
-    @Published var translationConfiguration: TranslationSession.Configuration?
+    @Published private(set) var translationBatch: TranslationBatch?
     @Published var presentsResult = false
     @Published private(set) var translatedBlockCount = 0
     @Published private(set) var totalBlockCount = 0
@@ -37,6 +37,10 @@ final class AppState: ObservableObject {
     )
     private var activeProcessID: UUID?
     private var recognitionTask: Task<Void, Never>?
+    private var translationPlan: MixedTranslationPlan?
+    private var nextBatchIndex = 0
+    private var translations: [UUID: String] = [:]
+    private var lastTranslationError: String?
 
     init(settings: AppSettings, history: HistoryStore) {
         self.settings = settings
@@ -54,7 +58,6 @@ final class AppState: ObservableObject {
         activeProcessID = processID
         phase = .reading
         document = nil
-        translationConfiguration = nil
         translatedBlockCount = 0
         totalBlockCount = 0
         presentsResult = true
@@ -96,11 +99,8 @@ final class AppState: ObservableObject {
                 )
                 totalBlockCount = blocks.count
                 phase = .translating
-                translationConfiguration = TranslationSession.Configuration(
-                    source: source.localeLanguage,
-                    target: target.localeLanguage,
-                    preferredStrategy: .lowLatency
-                )
+                translationPlan = MixedTranslationPlan(blocks: blocks, preferredSource: source, target: target)
+                advanceTranslation()
             } catch {
                 guard !Task.isCancelled, activeProcessID == processID else { return }
                 let elapsedMilliseconds = Self.milliseconds(
@@ -114,92 +114,91 @@ final class AppState: ObservableObject {
         }
     }
 
-    func translate(using session: TranslationSession) async {
+    func translate(using session: TranslationSession, batch: TranslationBatch) async {
         guard phase == .translating,
-              var current = document,
-              activeProcessID == current.id else {
-            logger.info("Ignored translation session without an active document")
-            return
+              translationBatch?.id == batch.id else { return }
+
+        let requests = batch.pieces.map {
+            TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.id.uuidString)
         }
-
-        let processID = current.id
-        let startedAt = ContinuousClock.now
-        let characterCount = current.blocks.reduce(0) { $0 + $1.original.count }
-
-        let modelsReady = await session.isReady
-        guard !Task.isCancelled, activeProcessID == processID else { return }
-        logger.info(
-            "Translation started; blocks: \(current.blocks.count), characters: \(characterCount), models ready: \(modelsReady)"
-        )
-
+        let pieceIDs = Set(batch.pieces.map(\.id))
         do {
-            let requests = current.blocks.map {
-                TranslationSession.Request(
-                    sourceText: $0.original,
-                    clientIdentifier: $0.id.uuidString
-                )
-            }
-            let blockIndices = Dictionary(
-                uniqueKeysWithValues: current.blocks.indices.map {
-                    (current.blocks[$0].id.uuidString, $0)
-                }
-            )
-
             for try await response in session.translate(batch: requests) {
-                guard !Task.isCancelled, activeProcessID == processID else {
+                guard !Task.isCancelled, translationBatch?.id == batch.id else {
                     session.cancel()
                     return
                 }
                 guard let key = response.clientIdentifier,
-                      let index = blockIndices[key],
-                      !response.targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                else { continue }
-
-                if !current.blocks[index].hasTranslation {
-                    current.blocks[index].hasTranslation = true
-                    translatedBlockCount += 1
-                }
-                current.blocks[index].translation = response.targetText
-                document = current
+                      let id = UUID(uuidString: key), pieceIDs.contains(id) else { continue }
+                recordTranslation(response.targetText, for: id)
             }
-
-            guard !Task.isCancelled, activeProcessID == processID else { return }
-            document = current
-            if translatedBlockCount == current.blocks.count {
-                phase = .ready
-                if settings.savesHistory {
-                    history.add(current)
-                }
-            } else if translatedBlockCount > 0 {
-                phase = .partial
-            } else {
-                phase = .failed("No text could be translated.")
-            }
-            let translationMilliseconds = Self.milliseconds(
-                from: startedAt.duration(to: .now)
-            )
-            logger.info(
-                "Translation finished in \(translationMilliseconds) ms; translated blocks: \(self.translatedBlockCount)"
-            )
         } catch {
-            guard !Task.isCancelled, activeProcessID == processID else {
-                logger.info("Translation cancelled")
-                return
+            guard !Task.isCancelled, translationBatch?.id == batch.id else { return }
+            lastTranslationError = error.localizedDescription
+            logger.error("Translation batch failed for \(batch.source.rawValue): \(error.localizedDescription)")
+
+            // Apple can stop a batch after one bad region. Retry missing items only when its model is ready.
+            if let source = batch.source.localeLanguage, let target = batch.target.localeLanguage,
+               await LanguageAvailability(preferredStrategy: .lowLatency).status(from: source, to: target) == .installed {
+                for piece in batch.pieces {
+                    guard !Task.isCancelled, translationBatch?.id == batch.id else { return }
+                    guard translations[piece.id] == nil else { continue }
+                    do {
+                        let response = try await session.translate(piece.text)
+                        guard !Task.isCancelled, translationBatch?.id == batch.id else { return }
+                        recordTranslation(response.targetText, for: piece.id)
+                    } catch {
+                        guard !Task.isCancelled, translationBatch?.id == batch.id else { return }
+                    }
+                }
             }
-            let translationMilliseconds = Self.milliseconds(
-                from: startedAt.duration(to: .now)
-            )
-            logger.error(
-                "Translation failed after \(translationMilliseconds) ms: \(error.localizedDescription)"
-            )
-            document = current
-            if translatedBlockCount > 0 {
-                phase = .partial
-            } else {
-                phase = .failed(
-                    "Translation couldn’t be completed: \(error.localizedDescription)"
-                )
+        }
+
+        guard !Task.isCancelled, translationBatch?.id == batch.id else { return }
+        advanceTranslation()
+    }
+
+    private func recordTranslation(_ text: String, for id: UUID) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        translations[id] = text
+    }
+
+    private func advanceTranslation() {
+        guard let plan = translationPlan, var current = document else { return }
+
+        var completedRegions = 0
+        var requestedRegions = 0
+        for (index, pieces) in plan.regions.enumerated() {
+            let requests = pieces.filter { $0.source != nil }
+            guard !requests.isEmpty else { continue }
+            requestedRegions += 1
+            if requests.allSatisfy({ translations[$0.id] != nil }) {
+                completedRegions += 1
             }
+            let translated = pieces.map { translations[$0.id] ?? $0.text }.joined()
+            current.blocks[index].translation = translated
+            current.blocks[index].hasTranslation = translated != current.blocks[index].original
+        }
+        translatedBlockCount = completedRegions
+        totalBlockCount = requestedRegions
+
+        if nextBatchIndex < plan.batches.count {
+            translationBatch = plan.batches[nextBatchIndex]
+            nextBatchIndex += 1
+            return
+        }
+
+        document = current
+        translationBatch = nil
+        if completedRegions == requestedRegions {
+            phase = .ready
+            if settings.savesHistory {
+                history.add(current)
+            }
+        } else if !translations.isEmpty {
+            phase = .partial
+        } else {
+            phase = .failed(lastTranslationError ?? "No text could be translated.")
         }
     }
 
@@ -214,7 +213,6 @@ final class AppState: ObservableObject {
         presentsResult = false
         phase = .idle
         document = nil
-        translationConfiguration = nil
         translatedBlockCount = 0
         totalBlockCount = 0
     }
@@ -222,8 +220,11 @@ final class AppState: ObservableObject {
     private func cancelCurrentWork() {
         recognitionTask?.cancel()
         recognitionTask = nil
-        // Changing the configuration cancels the task and its view-bound session.
-        translationConfiguration = nil
+        translationBatch = nil
+        translationPlan = nil
+        nextBatchIndex = 0
+        translations = [:]
+        lastTranslationError = nil
     }
 
     private static func milliseconds(from duration: Duration) -> Double {

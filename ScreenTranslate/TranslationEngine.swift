@@ -51,9 +51,16 @@ enum ScreenReader {
 
             request.recognitionLevel = .accurate
             request.usesLanguageCorrection = true
-            request.automaticallyDetectsLanguage = source == .automatic
-            if let language = source.recognitionCode {
-                request.recognitionLanguages = [language]
+            request.automaticallyDetectsLanguage = true
+            if let supported = try? request.supportedRecognitionLanguages() {
+                let priorities: [AppLanguage] = [source, .chinese, .english, .russian] + AppLanguage.targetLanguages
+                var added: Set<String> = []
+                let languages = priorities.compactMap(\.recognitionCode).compactMap { code in
+                    supported.first { $0 == code } ?? supported.first { $0.hasPrefix(code + "-") }
+                }.filter { added.insert($0).inserted }
+                if !languages.isEmpty {
+                    request.recognitionLanguages = languages
+                }
             }
 
             DispatchQueue.global(qos: .userInitiated).async {
