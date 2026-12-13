@@ -1,0 +1,67 @@
+name: Build ScreenTranslator PoC IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      IPA_NAME: ScreenTranslator-poc-unsigned.ipa
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build unsigned iPhone app
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/poc-artifacts"
+          {
+            xcodebuild -version
+            xcodebuild -project ScreenTranslate.xcodeproj \
+              -scheme ScreenTranslate -configuration Release \
+              -sdk iphoneos -destination 'generic/platform=iOS' \
+              -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+              ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          } 2>&1 | tee "$RUNNER_TEMP/poc-artifacts/build.log"
+
+      - name: Verify and package IPA
+        shell: bash
+        run: |
+          app="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/ScreenTranslate.app"
+          plist="$app/Info.plist"
+          destination="$RUNNER_TEMP/poc-artifacts"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")
+          architecture=$(lipo -archs "$app/$executable")
+          test "$architecture" = arm64
+          test ! -e "$app/embedded.mobileprovision"
+
+          {
+            printf 'commit=%s\narchitecture=%s\n' "$(git rev-parse HEAD)" "$architecture"
+            for key in CFBundleIdentifier CFBundleShortVersionString CFBundleVersion MinimumOSVersion; do
+              printf '%s=%s\n' "$key" "$(/usr/libexec/PlistBuddy -c "Print :$key" "$plist")"
+            done
+          } > "$destination/metadata.txt"
+
+          mkdir -p "$RUNNER_TEMP/ipa-package/Payload"
+          ditto "$app" "$RUNNER_TEMP/ipa-package/Payload/ScreenTranslate.app"
+          cd "$RUNNER_TEMP/ipa-package"
+          COPYFILE_DISABLE=1 zip -qry "$destination/$IPA_NAME" Payload
+          cd "$destination"
+          unzip -tq "$IPA_NAME"
+          shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256"
+
+      - name: Upload IPA and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ScreenTranslator-poc
+          path: ${{ runner.temp }}/poc-artifacts/
+          if-no-files-found: warn
